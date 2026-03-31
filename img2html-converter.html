@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bitcoin — widok binarny (0/1)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #000;
+      color: #ccc;
+      font-family: system-ui, sans-serif;
+      padding: 1rem;
+    }
+    .panel {
+      max-width: 960px;
+      margin: 0 auto 1rem;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      align-items: center;
+    }
+    .panel label { font-size: 0.9rem; }
+    /* Komórki kwadratowe (ten sam rozmiar w px) — 1ch×1em dawało owal zamiast koła. */
+    #grid {
+      --cell: clamp(4px, 0.85vw, 8px);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      font-family: "Consolas", "Cascadia Mono", "Courier New", monospace;
+      line-height: 1;
+      letter-spacing: 0;
+      user-select: none;
+      margin: 0 auto;
+      width: fit-content;
+      background: #000;
+    }
+    #grid .row {
+      display: flex;
+      flex-direction: row;
+      margin: 0;
+      padding: 0;
+      height: var(--cell);
+    }
+    #grid span {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 var(--cell);
+      width: var(--cell);
+      height: var(--cell);
+      min-width: var(--cell);
+      min-height: var(--cell);
+      font-size: calc(var(--cell) * 0.92);
+      overflow: hidden;
+    }
+    input[type="range"] { width: 140px; vertical-align: middle; }
+    .hint { font-size: 0.8rem; opacity: 0.75; max-width: 42rem; }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <label>
+      Obraz źródłowy:
+      <input type="file" id="file" accept="image/*" />
+    </label>
+    <label>
+      Bok siatki (kwadrat): <span id="colsLabel">88</span>×<span id="rowsLabel">88</span>
+      <input type="range" id="resolution" min="48" max="120" value="88" />
+    </label>
+    <label>
+      Próg czerni (poza kołem):
+      <input type="range" id="threshold" min="0" max="40" value="12" />
+    </label>
+    <button type="button" id="reload">Przelicz</button>
+    <button type="button" id="exportHtml" disabled>Eksportuj do HTML</button>
+  </div>
+  <p class="hint">
+    Przy otwarciu z dysku (<code>file://</code>) wybierz ten sam plik PNG — przeglądarka nie wczyta automatycznie pliku z folderu. Z lokalnego serwera HTTP (np. <code>npx serve</code>) strona spróbuje załadować <code>assets/…binary_hat…png</code>.
+    Przycisk „Eksportuj do HTML” zapisuje bieżący widok jako jeden plik (znaki i kolory z DOM — bez obrazu, canvasu i skryptu transformacji).
+  </p>
+  <div id="grid" aria-label="Siatka zer i jedynek"></div>
+
+  <script>
+    (function () {
+      const ASSET_RELATIVE =
+        "assets/c__Users_Kapral_AppData_Roaming_Cursor_User_workspaceStorage_697687dcf49ec95988f0a953bc2b37a5_images_0001_binary_hat_0101010010-1340b8f6-9aaa-4ea4-8226-5ada540931c8.png";
+
+      const fileInput = document.getElementById("file");
+      const resolution = document.getElementById("resolution");
+      const threshold = document.getElementById("threshold");
+      const gridEl = document.getElementById("grid");
+      const colsLabel = document.getElementById("colsLabel");
+      const rowsLabel = document.getElementById("rowsLabel");
+      const reloadBtn = document.getElementById("reload");
+      const exportBtn = document.getElementById("exportHtml");
+
+      /** @type {HTMLImageElement | null} */
+      let currentImg = null;
+
+      /**
+       * Escapes text for safe inclusion in HTML attributes/text nodes.
+       * @param {string} s
+       * @returns {string}
+       */
+      function escapeHtml(s) {
+        return s
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      /**
+       * Serializes current #grid to a standalone static HTML file and triggers download.
+       * @returns {void}
+       */
+      function exportStaticHtml() {
+        if (!gridEl.querySelector(".row")) return;
+
+        const chunks = [];
+        chunks.push(
+          "<!DOCTYPE html>\n<html lang=\"pl\">\n<head>\n<meta charset=\"utf-8\"/>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>\n<title>Widok binarny (eksport statyczny)</title>\n<style>\n",
+          "*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#000;display:flex;align-items:center;justify-content:center;padding:1rem}",
+          "#grid{--cell:clamp(4px,0.85vw,8px);display:flex;flex-direction:column;align-items:center;font-family:Consolas,\"Cascadia Mono\",\"Courier New\",monospace;line-height:1;letter-spacing:0;user-select:none;width:fit-content;background:#000}",
+          "#grid .row{display:flex;flex-direction:row;margin:0;padding:0;height:var(--cell)}",
+          "#grid span{display:flex;align-items:center;justify-content:center;flex:0 0 var(--cell);width:var(--cell);height:var(--cell);min-width:var(--cell);min-height:var(--cell);font-size:calc(var(--cell)*0.92);overflow:hidden}",
+          "</style>\n</head>\n<body>\n<div id=\"grid\" aria-label=\"Siatka zer i jedynek\">\n"
+        );
+
+        const rowNodes = gridEl.querySelectorAll(".row");
+        for (let r = 0; r < rowNodes.length; r++) {
+          chunks.push('<div class="row">');
+          const spans = rowNodes[r].querySelectorAll("span");
+          for (let s = 0; s < spans.length; s++) {
+            const el = spans[s];
+            const color = el.style.color || "#000";
+            const ch = el.textContent;
+            const inner = ch === "\u00A0" ? "&#xa0;" : escapeHtml(ch);
+            chunks.push(
+              '<span style="color:',
+              escapeHtml(color),
+              '">',
+              inner,
+              "</span>"
+            );
+          }
+          chunks.push("</div>\n");
+        }
+
+        chunks.push("</div>\n</body>\n</html>");
+
+        const blob = new Blob(chunks, { type: "text/html;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "widok-binarny-eksport.html";
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      }
+
+      /**
+       * Enables or disables export when grid has content.
+       * @returns {void}
+       */
+      function updateExportButton() {
+        exportBtn.disabled = !gridEl.querySelector(".row");
+      }
+
+      /**
+       * Renders the loaded image as a grid of 0/1 characters colored from sampled pixels.
+       * @param {HTMLImageElement} img
+       * @param {number} cols
+       * @param {number} darkCutoff — luminance 0–255; below = invisible (background)
+       * @returns {void}
+       */
+      function renderFromImage(img, cols, darkCutoff) {
+        const rows = cols;
+        colsLabel.textContent = String(cols);
+        rowsLabel.textContent = String(rows);
+
+        const canvas = document.createElement("canvas");
+        canvas.width = cols;
+        canvas.height = rows;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) return;
+        const iw = img.naturalWidth;
+        const ih = img.naturalHeight;
+        const side = Math.min(iw, ih);
+        const sx = (iw - side) / 2;
+        const sy = (ih - side) / 2;
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, cols, rows);
+        const data = ctx.getImageData(0, 0, cols, rows).data;
+
+        const frag = document.createDocumentFragment();
+        for (let y = 0; y < rows; y++) {
+          const row = document.createElement("div");
+          row.className = "row";
+          for (let x = 0; x < cols; x++) {
+            const i = (y * cols + x) * 4;
+            const r = data[i];
+            const g = data[i + 1];
+            const b = data[i + 2];
+            const a = data[i + 3];
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            const span = document.createElement("span");
+            if (lum < darkCutoff || a < 8) {
+              span.textContent = "\u00A0";
+              span.style.color = "#000";
+            } else {
+              span.textContent = (x + y) % 2 === 0 ? "0" : "1";
+              span.style.color = "rgb(" + r + "," + g + "," + b + ")";
+            }
+            row.appendChild(span);
+          }
+          frag.appendChild(row);
+        }
+        gridEl.replaceChildren(frag);
+        updateExportButton();
+      }
+
+      function runRender() {
+        if (!currentImg || !currentImg.naturalWidth) return;
+        const cols = parseInt(resolution.value, 10);
+        const t = parseInt(threshold.value, 10);
+        const darkCutoff = (t / 40) * 50;
+        renderFromImage(currentImg, cols, darkCutoff);
+      }
+
+      function loadImageElement(src) {
+        return new Promise(function (resolve, reject) {
+          const img = new Image();
+          img.onload = function () {
+            resolve(img);
+          };
+          img.onerror = function () {
+            reject(new Error("Nie udało się wczytać obrazu"));
+          };
+          img.src = src;
+        });
+      }
+
+      fileInput.addEventListener("change", function () {
+        const f = fileInput.files && fileInput.files[0];
+        if (!f) return;
+        const url = URL.createObjectURL(f);
+        loadImageElement(url)
+          .then(function (img) {
+            URL.revokeObjectURL(url);
+            currentImg = img;
+            runRender();
+          })
+          .catch(function () {
+            URL.revokeObjectURL(url);
+          });
+      });
+
+      resolution.addEventListener("input", runRender);
+      threshold.addEventListener("input", runRender);
+      reloadBtn.addEventListener("click", runRender);
+      exportBtn.addEventListener("click", exportStaticHtml);
+
+      loadImageElement(ASSET_RELATIVE)
+        .then(function (img) {
+          currentImg = img;
+          runRender();
+        })
+        .catch(function () {
+          gridEl.textContent = "";
+          updateExportButton();
+        });
+    })();
+  </script>
+</body>
+</html>
